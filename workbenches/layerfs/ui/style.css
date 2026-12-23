@@ -646,10 +646,24 @@ html.dark,
   background: color-mix(in srgb, var(--ui-fg) 4.5%, transparent);
 }
 
+.lf-brand-mark {
+  display: block;
+  flex: none;
+}
+
 .lf-proj-id {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+}
+
+.lf-proj-id > svg {
+  flex: none;
+}
+
+.lf-proj-id > .lf-col {
+  flex: 1;
   min-width: 0;
 }
 
@@ -671,6 +685,14 @@ html.dark,
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.lf-where-cell > svg,
+.lf-where-btn > svg,
+.lf-meta-chip > svg,
+.lf-search-pill > svg,
+.lf-jump-btn > svg {
+  flex: none;
 }
 
 .lf-where-btn {
