@@ -1,4 +1,5 @@
 import { watch } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import type { WorkbenchPackage, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
 import {
@@ -157,8 +158,56 @@ function normalizeCommit(raw: RawCommitItem, fallbackBranch: string) {
   };
 }
 
+async function hasExternalCallSince(
+  callsLogPath: string,
+  fromOffset: number,
+): Promise<{ nextOffset: number; external: boolean }> {
+  try {
+    const info = await stat(callsLogPath);
+    const size = info.size;
+    if (size <= fromOffset) {
+      return { nextOffset: size, external: false };
+    }
+    const readLen = Math.min(size - fromOffset, 256 * 1024);
+    const start = size - readLen;
+    const fh = await open(callsLogPath, "r");
+    try {
+      const buf = Buffer.alloc(readLen);
+      const { bytesRead } = await fh.read(buf, 0, readLen, start);
+      const text = buf.subarray(0, bytesRead).toString("utf8");
+      const lines = text.split("\n");
+      let external = false;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed) as { caller?: unknown };
+          if (parsed.caller !== DEFAULT_CALLER) {
+            external = true;
+            break;
+          }
+        } catch {
+          // Ignore partial trailing line.
+        }
+      }
+      return { nextOffset: size, external };
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return { nextOffset: fromOffset, external: false };
+  }
+}
+
 async function* streamCallsEvents(callsLogPath: string): AsyncGenerator<string> {
   yield `event: ready\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`;
+
+  let offset = 0;
+  try {
+    offset = (await stat(callsLogPath)).size;
+  } catch {
+    offset = 0;
+  }
 
   const dir = path.dirname(callsLogPath);
   const targetName = path.basename(callsLogPath);
@@ -198,7 +247,13 @@ async function* streamCallsEvents(callsLogPath: string): AsyncGenerator<string> 
       }
       if (dirty) {
         dirty = false;
-        yield `event: calls\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`;
+        // Brief coalesce window to absorb multi-line bursts.
+        await new Promise<void>((resolve) => setTimeout(resolve, 250));
+        const res = await hasExternalCallSince(callsLogPath, offset);
+        offset = res.nextOffset;
+        if (res.external) {
+          yield `event: calls\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`;
+        }
       } else {
         yield `: keepalive\n\n`;
       }

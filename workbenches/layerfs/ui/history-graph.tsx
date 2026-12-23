@@ -151,18 +151,22 @@ export function ProjectHistoryView({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffSelectedPath, setDiffSelectedPath] = useState<string | null>(null);
 
+  const matchedHistory = history && history.project === project ? history : null;
+
   const laneMemory = useRef(new Map<string, number>());
   const latestLayout = useMemo(() => {
-    if (!history) return treeLayout([], {});
-    const next = treeLayout(history.branches, history.pages, laneMemory.current);
+    if (!matchedHistory) return treeLayout([], {});
+    const next = treeLayout(matchedHistory.branches, matchedHistory.pages, laneMemory.current);
     laneMemory.current = new Map(next.branches.map((b) => [b.name, b.lane]));
     return next;
-  }, [history]);
+  }, [matchedHistory]);
 
   const parents = useMemo(
     () =>
-      history ? branchParents(history.branches, history.pages) : new Map<string, string | null>(),
-    [history],
+      matchedHistory
+        ? branchParents(matchedHistory.branches, matchedHistory.pages)
+        : new Map<string, string | null>(),
+    [matchedHistory],
   );
 
   const [heldLayout, setHeldLayout] = useState<TreeLayout | null>(null);
@@ -294,10 +298,10 @@ export function ProjectHistoryView({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [Boolean(history)]);
+  }, [Boolean(matchedHistory)]);
 
   useEffect(() => {
-    if (!size.width || !latestLayout.rows.length || !history) return;
+    if (!size.width || !latestLayout.rows.length || !matchedHistory) return;
     if (startedProject.current !== project) {
       startedProject.current = project;
       setSelectedId(null);
@@ -312,7 +316,7 @@ export function ProjectHistoryView({
       if (whole.current) apply(fitK(), 0);
       else apply(camRef.current.k, tail.current ? Infinity : camRef.current.left);
     }
-  }, [size.width, size.height, latestLayout.rows.length, project, history, apply, fitK, grow]);
+  }, [size.width, size.height, latestLayout.rows.length, project, matchedHistory, apply, fitK, grow]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -333,7 +337,7 @@ export function ProjectHistoryView({
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, [apply, zoomTo, stopGrowing, Boolean(history)]);
+  }, [apply, zoomTo, stopGrowing, Boolean(matchedHistory)]);
 
   const shownId = useRef<string | null>(null);
   const userPicked = useRef(false);
@@ -723,10 +727,10 @@ export function ProjectHistoryView({
   );
   let lastLayerLabel = -Infinity;
   const inView = Math.min(count, Math.round(size.width / (k || 1)));
-  const sideBranchesCount = (history?.branches ?? []).filter((b) => b.name !== "main").length;
+  const sideBranchesCount = (matchedHistory?.branches ?? []).filter((b) => b.name !== "main").length;
   const checkpointsCount = Math.max(0, layout.rows.length - layout.layers.length);
 
-  if (loading && !history) {
+  if (loading && !matchedHistory) {
     return (
       <div className="lf-center-state">
         <Spinner label={tr("正在构建提交树…", "Reading history tree…")} />
@@ -734,7 +738,7 @@ export function ProjectHistoryView({
     );
   }
 
-  if (error && !history) {
+  if (error && !matchedHistory) {
     return (
       <div className="lf-center-state">
         <EmptyState
@@ -746,7 +750,7 @@ export function ProjectHistoryView({
     );
   }
 
-  const filteredBranches = (history?.branches ?? []).filter((b) =>
+  const filteredBranches = (matchedHistory?.branches ?? []).filter((b) =>
     b.name.toLowerCase().includes(finderQuery.toLowerCase()),
   );
   const activeDiffFile = diffData?.items.find((i) => i.path === diffSelectedPath) ?? diffData?.items[0] ?? null;

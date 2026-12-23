@@ -199,8 +199,12 @@ function App() {
   const [runtimeInput, setRuntimeInput] = useState("");
   const [runtimeSaving, setRuntimeSaving] = useState(false);
 
-  // Project History
+  // Project History (guarded by request generation + AbortController to prevent cross-project races)
   const activeProject = route.kind === "project" ? route.project : null;
+  const activeProjectRef = useRef<string | null>(activeProject);
+  activeProjectRef.current = activeProject;
+  const historyReqGen = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<HistoryPayload | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -248,12 +252,23 @@ function App() {
     }
   }, []);
 
-  const loadHistory = useCallback(async (project: string) => {
+  const loadHistory = useCallback(async (project: string, options?: { keepExisting?: boolean }) => {
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const gen = ++historyReqGen.current;
+
+    if (!options?.keepExisting) {
+      setHistory((prev) => (prev?.project === project ? prev : null));
+    }
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const res = await fetch(`../api/history?project=${encodeURIComponent(project)}`);
+      const res = await fetch(`../api/history?project=${encodeURIComponent(project)}`, {
+        signal: controller.signal,
+      });
       const data = (await res.json()) as HistoryPayload & { error?: { message?: string } | string };
+      if (historyReqGen.current !== gen || activeProjectRef.current !== project) return;
       if (!res.ok) {
         const msg =
           typeof data.error === "string"
@@ -261,11 +276,16 @@ function App() {
             : data.error?.message || `HTTP ${res.status}`;
         throw new Error(msg);
       }
+      if (data.project !== project) return;
       setHistory(data);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (historyReqGen.current !== gen || activeProjectRef.current !== project) return;
       setHistoryError(e instanceof Error ? e.message : String(e));
     } finally {
-      setHistoryLoading(false);
+      if (historyReqGen.current === gen) {
+        setHistoryLoading(false);
+      }
     }
   }, []);
 
@@ -323,10 +343,19 @@ function App() {
 
   useEffect(() => {
     if (!activeProject) {
+      historyAbortRef.current?.abort();
+      historyReqGen.current++;
       setHistory(null);
+      setHistoryError(null);
+      setHistoryLoading(false);
       return;
     }
+    setHistory(null);
+    setHistoryError(null);
     void loadHistory(activeProject);
+    return () => {
+      historyAbortRef.current?.abort();
+    };
   }, [activeProject, loadHistory]);
 
   useEffect(() => {
@@ -335,17 +364,19 @@ function App() {
     }
   }, [activeProject, route, filesBranch, filesDir, filesAt, loadDir]);
 
-  // Live SSE auto-refresh
+  // Live SSE auto-refresh (only fires on external LayerFS calls, never our own reads)
   useEffect(() => {
     const source = new EventSource("../api/events");
     source.addEventListener("ready", () => setLiveConnected(true));
     source.addEventListener("calls", () => {
       void loadOverview();
-      if (activeProject) void loadHistory(activeProject);
+      if (activeProjectRef.current) {
+        void loadHistory(activeProjectRef.current, { keepExisting: true });
+      }
     });
     source.onerror = () => setLiveConnected(false);
     return () => source.close();
-  }, [loadOverview, loadHistory, activeProject]);
+  }, [loadOverview, loadHistory]);
 
   // Global Cmd+K / Ctrl+K Jump Palette shortcut
   useEffect(() => {
@@ -1176,12 +1207,13 @@ function App() {
           <div ref={projPanelRef} className="lf-project-stage">
             {route.tab === "history" && (
               <ProjectHistoryView
+                key={activeProject}
                 project={activeProject}
-                history={history}
-                loading={historyLoading}
+                history={history && history.project === activeProject ? history : null}
+                loading={historyLoading || (history !== null && history.project !== activeProject)}
                 error={historyError}
                 zh={zh}
-                onRefresh={() => void loadHistory(activeProject)}
+                onRefresh={() => void loadHistory(activeProject, { keepExisting: true })}
                 onFork={handleFork}
                 onOpenFile={(br, targetPath, at) => {
                   setFilesBranch(br);
@@ -1463,13 +1495,14 @@ function App() {
             {route.tab === "stats" && (
               <div className="lf-stats-scroll">
                 <ProjectStatsView
+                  key={activeProject}
                   project={currentProjectSummary}
                   store={currentProjectStore}
-                  history={history}
+                  history={history && history.project === activeProject ? history : null}
                   zh={zh}
                   onRecount={() => {
                     void loadOverview();
-                    void loadHistory(activeProject);
+                    void loadHistory(activeProject, { keepExisting: true });
                   }}
                   onOpenStore={openStore}
                 />
