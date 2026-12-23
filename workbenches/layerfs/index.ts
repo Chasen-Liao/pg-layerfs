@@ -158,6 +158,117 @@ function normalizeCommit(raw: RawCommitItem, fallbackBranch: string) {
   };
 }
 
+type NormalizedCommit = ReturnType<typeof normalizeCommit>;
+
+const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
+
+async function readAllBranches(binary: string, project: string): Promise<RawBranchItem[] | null> {
+  const allBranches: RawBranchItem[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const args = ["branch", "list", project, "--detail"];
+    if (cursor) args.push("--cursor", cursor);
+    const res = await runLayerfsJson<{
+      items: RawBranchItem[];
+      next_cursor?: string | null;
+    }>(binary, args);
+    if (!res.ok) return page === 0 ? null : allBranches;
+    allBranches.push(...res.data.items);
+    cursor = res.data.next_cursor ?? null;
+    if (!cursor) break;
+  }
+  return allBranches;
+}
+
+async function readBranchCommits(
+  binary: string,
+  project: string,
+  branch: string,
+  maxPages = 10,
+): Promise<{ items: NormalizedCommit[]; next: string | null }> {
+  const items: NormalizedCommit[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const args = ["commit", "list", project, branch, "--detail", "--limit", "1000"];
+    if (cursor) args.push("--cursor", cursor);
+    const res = await runLayerfsJson<{
+      items: RawCommitItem[];
+      next_cursor?: string | null;
+    }>(binary, args);
+    if (!res.ok) break;
+    items.push(...res.data.items.map((c) => normalizeCommit(c, branch)));
+    cursor = res.data.next_cursor ?? null;
+    if (!cursor) break;
+  }
+  return { items, next: cursor };
+}
+
+async function readProjectHistory(binary: string, project: string) {
+  const allBranches = await readAllBranches(binary, project);
+  if (allBranches === null) return null;
+
+  const branches = allBranches.map((b) => ({
+    name: b.branch,
+    head: b.commit ?? null,
+    forkedFrom: b.forked_from ?? null,
+    base: b.base ?? null,
+  }));
+
+  const ordered = [
+    ...branches.filter((b) => b.name === "main"),
+    ...branches.filter((b) => b.name !== "main"),
+  ];
+
+  const pages: Record<
+    string,
+    { items: NormalizedCommit[]; next: string | null; head: string | null }
+  > = {};
+
+  await mapBounded(ordered, 6, async (b) => {
+    if (b.name !== "main" && b.head && b.forkedFrom && b.head === b.forkedFrom) {
+      pages[b.name] = { items: [], next: null, head: b.head };
+      return;
+    }
+    const page = await readBranchCommits(binary, project, b.name, 10);
+    pages[b.name] = {
+      items: page.items,
+      next: page.next,
+      head: b.head,
+    };
+  });
+
+  // dsh-layerfs #129: a Layer's time is its source Commit's when Layer itself has no created_at.
+  const byId = new Map<string, NormalizedCommit>();
+  for (const page of Object.values(pages)) {
+    for (const c of page.items) {
+      if (!byId.has(c.id)) byId.set(c.id, c);
+    }
+  }
+  for (const c of pages.main?.items ?? []) {
+    if (c.at == null && c.sourceCommit) {
+      const src = byId.get(c.sourceCommit);
+      if (src?.at != null) c.at = src.at;
+    }
+  }
+
+  let latestCommit: NormalizedCommit | null = null;
+  for (const c of byId.values()) {
+    if (!latestCommit) {
+      latestCommit = c;
+    } else if (c.at != null && (latestCommit.at == null || c.at > latestCommit.at)) {
+      latestCommit = c;
+    }
+  }
+
+  return {
+    project,
+    branches,
+    pages,
+    commitCount: byId.size,
+    latestCommit,
+  };
+}
+
 async function hasExternalCallSince(
   callsLogPath: string,
   fromOffset: number,
@@ -448,68 +559,35 @@ export default {
 
                   const projects = await mapBounded(rawProjects, 4, async ({ project }) => {
                     const [storeName, projName] = project.split("/");
-                    const [statsRes, branchesRes] = await Promise.all([
+                    const [statsRes, hist] = await Promise.all([
                       runLayerfsJson<{ file_count?: number; dir_count?: number; size?: number }>(
                         binary,
                         ["project", "stats", project],
                       ),
-                      runLayerfsJson<{ items: RawBranchItem[] }>(binary, [
-                        "branch",
-                        "list",
-                        project,
-                        "--detail",
-                      ]),
+                      readProjectHistory(binary, project),
                     ]);
-                    const bItems = branchesRes.ok ? branchesRes.data.items : [];
-                    const activeBranch =
-                      bItems.find((b) => b.branch !== "main" && b.commit !== b.forked_from) ??
-                      bItems.find((b) => b.branch === "main") ??
-                      bItems[0];
-                    const mainCommitsRes = await runLayerfsJson<{ items: RawCommitItem[] }>(
-                      binary,
-                      ["commit", "list", project, "main", "--detail", "--limit", "50"],
-                    );
-                    const activeCommitRes =
-                      activeBranch && activeBranch.branch !== "main"
-                        ? await runLayerfsJson<{ items: RawCommitItem[] }>(binary, [
-                            "commit",
-                            "list",
-                            project,
-                            activeBranch.branch,
-                            "--detail",
-                            "--limit",
-                            "50",
-                          ])
-                        : null;
-                    const latestCommit =
-                      activeCommitRes?.ok && activeCommitRes.data.items[0]
-                        ? activeCommitRes.data.items[0]
-                        : mainCommitsRes.ok
-                          ? (mainCommitsRes.data.items[0] ?? null)
-                          : null;
-                    const mainCount = mainCommitsRes.ok ? mainCommitsRes.data.items.length : 0;
-                    const activeCount = activeCommitRes?.ok ? activeCommitRes.data.items.length : 0;
-                    const commitCount = Math.max(mainCount + activeCount, bItems.length);
+                    const latestCommit = hist?.latestCommit ?? null;
                     const workspaceCount = rawWorkspaces.filter((w) => w.project === project).length;
                     const sessionCount = state.sessions.filter((s) => s.project === project).length;
                     return {
                       project,
                       store: storeName || "",
                       name: projName || project,
-                      branchCount: bItems.length,
-                      commitCount,
+                      branchCount: hist?.branches.length ?? 0,
+                      commitCount: hist?.commitCount ?? 0,
                       workspaceCount,
                       sessionCount,
                       size: statsRes.ok ? (statsRes.data.size ?? null) : null,
                       fileCount: statsRes.ok ? (statsRes.data.file_count ?? null) : null,
-                      latestBranch: activeBranch?.branch ?? "main",
+                      latestBranch: latestCommit?.branch ?? "main",
                       latestMessage: latestCommit?.message ?? null,
                       latestCaller: latestCommit?.caller ?? null,
-                      latestAt: parseTimestamp(latestCommit?.created_at),
+                      latestAt: latestCommit?.at ?? null,
                     };
                   });
 
                   return {
+                    headers: NO_STORE_HEADERS,
                     body: {
                       available: true,
                       binary,
@@ -532,62 +610,23 @@ export default {
                   if (!project || !isSafeName(project)) {
                     return { status: 400, body: { error: "Invalid or missing project parameter." } };
                   }
-
-                  const allBranches: RawBranchItem[] = [];
-                  let cursor: string | null = null;
-                  for (let page = 0; page < 15; page++) {
-                    const args = ["branch", "list", project, "--detail"];
-                    if (cursor) args.push("--cursor", cursor);
-                    const res = await runLayerfsJson<{
-                      items: RawBranchItem[];
-                      next_cursor?: string | null;
-                    }>(binary, args);
-                    if (!res.ok) return { status: 502, body: { error: res.error } };
-                    allBranches.push(...res.data.items);
-                    cursor = res.data.next_cursor ?? null;
-                    if (!cursor) break;
+                  const hist = await readProjectHistory(binary, project);
+                  if (!hist) {
+                    return {
+                      status: 502,
+                      headers: NO_STORE_HEADERS,
+                      body: { error: `Could not read branches for ${project}` },
+                    };
                   }
-
-                  const branches = allBranches.map((b) => ({
-                    name: b.branch,
-                    head: b.commit ?? null,
-                    forkedFrom: b.forked_from ?? null,
-                    base: b.base ?? null,
-                  }));
-
-                  const ordered = [
-                    ...branches.filter((b) => b.name === "main"),
-                    ...branches.filter((b) => b.name !== "main"),
-                  ];
-
-                  const pages: Record<
-                    string,
-                    {
-                      items: ReturnType<typeof normalizeCommit>[];
-                      next: string | null;
-                      head: string | null;
-                    }
-                  > = {};
-
-                  await mapBounded(ordered, 6, async (b) => {
-                    if (b.name !== "main" && b.head && b.forkedFrom && b.head === b.forkedFrom) {
-                      pages[b.name] = { items: [], next: null, head: b.head };
-                      return;
-                    }
-                    const res = await runLayerfsJson<{
-                      items: RawCommitItem[];
-                      next_cursor?: string | null;
-                    }>(binary, ["commit", "list", project, b.name, "--detail", "--limit", "200"]);
-                    if (res.ok) {
-                      pages[b.name] = {
-                        items: res.data.items.map((c) => normalizeCommit(c, b.name)),
-                        next: res.data.next_cursor ?? null,
-                        head: b.head,
-                      };
-                    }
-                  });
-
-                  return { body: { project, branches, pages } };
+                  return {
+                    headers: NO_STORE_HEADERS,
+                    body: {
+                      project: hist.project,
+                      branches: hist.branches,
+                      pages: hist.pages,
+                      commitCount: hist.commitCount,
+                    },
+                  };
                 }
 
                 if (req.method === "GET" && req.path === "/commit") {

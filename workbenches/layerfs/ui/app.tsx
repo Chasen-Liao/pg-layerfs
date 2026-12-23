@@ -155,6 +155,8 @@ function App() {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [liveConnected, setLiveConnected] = useState(false);
+  const overviewReqGen = useRef(0);
+  const lastFocusRefresh = useRef(0);
 
   // Navigation stack with Back / Forward buttons (< >) matching dsh-layerfs!
   const [stack, setStack] = useState<Route[]>([{ kind: "home", tab: "projects" }]);
@@ -238,17 +240,20 @@ function App() {
   useTabEnter(projPanelRef, route.kind === "project" ? route.tab : "");
 
   const loadOverview = useCallback(async () => {
+    const gen = ++overviewReqGen.current;
     setOverviewLoading(true);
     try {
-      const res = await fetch("../api/overview");
+      const res = await fetch("../api/overview", { cache: "no-store" });
       const data = (await res.json()) as OverviewPayload;
+      if (overviewReqGen.current !== gen) return;
       setOverview(data);
       setOverviewError(null);
       setRuntimeInput((prev) => prev || data.binary || "");
     } catch (e) {
+      if (overviewReqGen.current !== gen) return;
       setOverviewError(e instanceof Error ? e.message : String(e));
     } finally {
-      setOverviewLoading(false);
+      if (overviewReqGen.current === gen) setOverviewLoading(false);
     }
   }, []);
 
@@ -266,6 +271,7 @@ function App() {
     try {
       const res = await fetch(`../api/history?project=${encodeURIComponent(project)}`, {
         signal: controller.signal,
+        cache: "no-store",
       });
       const data = (await res.json()) as HistoryPayload & { error?: { message?: string } | string };
       if (historyReqGen.current !== gen || activeProjectRef.current !== project) return;
@@ -340,6 +346,32 @@ function App() {
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  // Refresh overview whenever user returns to Home or focuses the tab.
+  useEffect(() => {
+    if (route.kind === "home") {
+      void loadOverview();
+    }
+  }, [route.kind, loadOverview]);
+
+  useEffect(() => {
+    const syncOnReturn = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastFocusRefresh.current < 2000) return;
+      lastFocusRefresh.current = now;
+      void loadOverview();
+      if (activeProjectRef.current) {
+        void loadHistory(activeProjectRef.current, { keepExisting: true });
+      }
+    };
+    window.addEventListener("focus", syncOnReturn);
+    document.addEventListener("visibilitychange", syncOnReturn);
+    return () => {
+      window.removeEventListener("focus", syncOnReturn);
+      document.removeEventListener("visibilitychange", syncOnReturn);
+    };
+  }, [loadOverview, loadHistory]);
 
   useEffect(() => {
     if (!activeProject) {
@@ -802,8 +834,8 @@ function App() {
                 ) : (
                   <span className="lf-muted">
                     {tr(
-                      `一切正常 · ${overview?.version ? `v${overview.version.version}` : ""} · 刚刚检查`,
-                      `Nothing needs your attention · ${overview?.version ? `v${overview.version.version}` : ""} · Checked just now`,
+                      `一切正常 · ${overview?.version ? `v${overview.version.version}` : ""} · ${formatAgo(overview?.checkedAt ? Date.parse(overview.checkedAt) : null, true)}检查`,
+                      `Nothing needs your attention · ${overview?.version ? `v${overview.version.version}` : ""} · Checked ${formatAgo(overview?.checkedAt ? Date.parse(overview.checkedAt) : null, false)}`,
                     )}
                   </span>
                 )}
@@ -1189,7 +1221,16 @@ function App() {
                 </button>
                 <span className="lf-muted lf-num">
                   · {formatBytes(currentProjectSummary?.size)} ·{" "}
-                  {currentProjectSummary?.commitCount ?? 0} {tr("提交", "commits")}
+                  {(history && history.project === activeProject
+                    ? Object.values(history.pages).reduce(
+                        (ids, p) => {
+                          for (const c of p?.items ?? []) ids.add(c.id);
+                          return ids;
+                        },
+                        new Set<string>(),
+                      ).size
+                    : currentProjectSummary?.commitCount) ?? 0}{" "}
+                  {tr("提交", "commits")}
                 </span>
                 <Button
                   size="sm"
@@ -1213,7 +1254,10 @@ function App() {
                 loading={historyLoading || (history !== null && history.project !== activeProject)}
                 error={historyError}
                 zh={zh}
-                onRefresh={() => void loadHistory(activeProject, { keepExisting: true })}
+                onRefresh={() => {
+                  void loadOverview();
+                  void loadHistory(activeProject, { keepExisting: true });
+                }}
                 onFork={handleFork}
                 onOpenFile={(br, targetPath, at) => {
                   setFilesBranch(br);

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "penguin": {
-    "version": "2026.12.23.3",
+    "version": "2026.12.23.4",
     "appCenter": {
       "title": "LayerFS",
       "titleZh": "LayerFS 看板",

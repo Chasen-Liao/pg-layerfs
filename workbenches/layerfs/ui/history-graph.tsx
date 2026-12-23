@@ -380,6 +380,7 @@ export function ProjectHistoryView({
     setDetailLoading(true);
     fetch(
       `../api/commit?project=${encodeURIComponent(project)}&branch=${encodeURIComponent(selectedCommit.branch)}&commit=${encodeURIComponent(selectedCommit.id)}`,
+      { cache: "no-store" },
     )
       .then((r) => (r.ok ? (r.json() as Promise<CommitDetailPayload>) : Promise.reject(r.status)))
       .then((d) => {
@@ -406,7 +407,7 @@ export function ProjectHistoryView({
           ref: target.ref,
           from: target.from,
         });
-        const r = await fetch(`../api/diff?${qs.toString()}`);
+        const r = await fetch(`../api/diff?${qs.toString()}`, { cache: "no-store" });
         if (r.ok) {
           const parsed = (await r.json()) as DiffPayload;
           setDiffData(parsed);
