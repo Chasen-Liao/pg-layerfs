@@ -1,0 +1,44 @@
+{
+  "name": "layerfs-workbench",
+  "version": "0.1.0",
+  "type": "module",
+  "penguin": {
+    "version": "2026.12.23.2",
+    "appCenter": {
+      "title": "LayerFS",
+      "titleZh": "LayerFS 看板",
+      "icon": "ui/icon.svg",
+      "colorIcon": "ui/color-icon.svg",
+      "tab": "main"
+    },
+    "modules": [
+      {
+        "name": "Workbench",
+        "requires": {
+          "host": {
+            "iface": "@prismshadow/penguin-server#WorkbenchHost",
+            "from": "Host"
+          }
+        },
+        "provides": {
+          "main": "@prismshadow/penguin-server#WorkbenchMain"
+        },
+        "contributes": {
+          "WebModule.sessionTabs": [
+            {
+              "id": "layerfs.main",
+              "key": "main",
+              "title": "LayerFS",
+              "titleZh": "LayerFS 看板",
+              "renderer": {
+                "iframe": {
+                  "src": "ui/index.html"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

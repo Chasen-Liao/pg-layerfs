@@ -1,0 +1,29 @@
+{
+  "name": "use-layerfs",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "LayerFS Workbench dashboard and Agent Skill for PenguinHarness: inspect Machines, Stores, Projects, Branches, Commit history, Call Logs, and develop on isolated LayerFS branches.",
+  "keywords": [
+    "penguin-plugin",
+    "penguinharness",
+    "layerfs",
+    "workbench",
+    "skills"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chasen-Liao/pg-layerfs.git"
+  },
+  "files": [
+    "icon.svg",
+    "skills",
+    "workbenches",
+    "ifaces.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "penguin plugin build .",
+    "test": "vitest run"
+  }
+}
